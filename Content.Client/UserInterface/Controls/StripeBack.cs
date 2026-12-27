@@ -1,3 +1,4 @@
+using System;
 using Robust.Client.Graphics;
 using Robust.Client.UserInterface.Controls;
 using System.Numerics;
@@ -71,19 +72,13 @@ namespace Content.Client.UserInterface.Controls
 
         protected override Vector2 ArrangeOverride(Vector2 finalSize)
         {
-            var box = new UIBox2(Vector2.Zero, finalSize);
-
             var padSize = HasMargins ? PadSize : 0;
+            var topOffset = HasTopEdge ? padSize + EdgeSize : 0f;
+            var bottomOffset = HasBottomEdge ? padSize + EdgeSize : 0f;
 
-            if (HasTopEdge)
-            {
-                box += (0, padSize + EdgeSize, 0, 0);
-            }
-
-            if (HasBottomEdge)
-            {
-                box += (0, 0, 0, -(padSize + EdgeSize));
-            }
+            var top = MathF.Min(topOffset, finalSize.Y);
+            var bottom = MathF.Max(top, finalSize.Y - bottomOffset);
+            var box = new UIBox2(0f, top, finalSize.X, bottom);
 
             foreach (var child in Children)
             {
@@ -96,21 +91,25 @@ namespace Content.Client.UserInterface.Controls
 
         protected override void Draw(DrawingHandleScreen handle)
         {
-            UIBox2 centerBox = PixelSizeBox;
-
             var padSize = HasMargins ? PadSize : 0;
+            var padPx = padSize * UIScale;
+            var edgePx = EdgeSize * UIScale;
+            var offsetPx = padPx + edgePx;
+
+            var top = HasTopEdge ? MathF.Min(offsetPx, PixelHeight) : 0f;
+            var bottom = HasBottomEdge ? MathF.Max(top, PixelHeight - offsetPx) : PixelHeight;
+            var centerBox = new UIBox2(0f, top, PixelWidth, bottom);
 
             if (HasTopEdge)
             {
-                centerBox += (0, (padSize + EdgeSize) * UIScale, 0, 0);
-                handle.DrawRect(new UIBox2(0, padSize * UIScale, PixelWidth, centerBox.Top), EdgeColor);
+                var topRectTop = MathF.Min(padPx, top);
+                handle.DrawRect(new UIBox2(0f, topRectTop, PixelWidth, top), EdgeColor);
             }
 
             if (HasBottomEdge)
             {
-                centerBox += (0, 0, 0, -((padSize + EdgeSize) * UIScale));
-                handle.DrawRect(new UIBox2(0, centerBox.Bottom, PixelWidth, PixelHeight - padSize * UIScale),
-                    EdgeColor);
+                var bottomRectBottom = MathF.Max(bottom, PixelHeight - padPx);
+                handle.DrawRect(new UIBox2(0f, bottom, PixelWidth, bottomRectBottom), EdgeColor);
             }
 
             GetActualStyleBox()?.Draw(handle, centerBox, UIScale);
