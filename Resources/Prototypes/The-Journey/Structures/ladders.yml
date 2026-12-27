@@ -1,0 +1,50 @@
+- type: entity
+  id: ZLevelLadderBase
+  abstract: true
+  placement:
+    mode: SnapgridCenter
+  components:
+  - type: Transform
+    anchored: true
+  - type: Clickable
+  - type: InteractionOutline
+  - type: Sprite
+    drawdepth: FloorObjects
+  - type: ZLevelLadder
+
+- type: entity
+  parent: ZLevelLadderBase
+  id: ZLevelLadderDown
+  name: ladder (down)
+  description: A debug ladder that only goes down a deck.
+  components:
+  - type: Sprite
+    texture: The-Journey/Structures/Ladders/ladder_down.png
+  - type: ZLevelLadder
+    canGoUp: false
+    canGoDown: true
+
+- type: entity
+  parent: ZLevelLadderBase
+  id: ZLevelLadderUp
+  name: ladder (up)
+  description: A debug ladder that only goes up a deck.
+  components:
+  - type: Sprite
+    texture: The-Journey/Structures/Ladders/ladder_up.png
+  - type: ZLevelLadder
+    canGoUp: true
+    canGoDown: false
+
+- type: entity
+  parent: ZLevelLadderBase
+  id: ZLevelLadderBoth
+  name: ladder (up/down)
+  description: A debug ladder that goes both up and down between decks.
+  components:
+  - type: Sprite
+    texture: The-Journey/Structures/Ladders/ladder_both.png
+  - type: ZLevelLadder
+    canGoUp: true
+    canGoDown: true
+

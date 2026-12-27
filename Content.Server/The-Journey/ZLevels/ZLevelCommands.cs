@@ -1,13 +1,13 @@
 
 using System;
 using System.Collections.Generic;
+using System.Numerics;
+using Content.Server.GameTicking;
 using Robust.Shared.Console;
-using Robust.Shared.EntitySerialization;
 using Robust.Shared.EntitySerialization.Systems;
 using Robust.Shared.GameObjects;
 using Robust.Shared.Map;
 using Robust.Shared.Map.Components;
-using Robust.Shared.Serialization;
 using Robust.Shared.Utility;
 
 namespace Content.Server.ZLevels;
@@ -15,6 +15,7 @@ namespace Content.Server.ZLevels;
 public sealed class ZLevelCommands : IConsoleCommand
 {
     private readonly List<MapId> _testMaps = new();
+    private EntityUid? _testMiddleGrid;
 
     public string Command => "zlevel";
     public string Description => "Commands for managing Z-levels";
@@ -40,7 +41,7 @@ public sealed class ZLevelCommands : IConsoleCommand
                 if (args.Length > 1 &&
                     args[1].Equals("cleanup", StringComparison.OrdinalIgnoreCase))
                 {
-                    CleanupTest(shell, entityManager);
+                    CleanupTest(shell, entityManager, system);
                 }
                 else
                 {
@@ -75,7 +76,7 @@ public sealed class ZLevelCommands : IConsoleCommand
         IEntityManager entityManager,
         ZLevelSystem system)
     {
-        if (_testMaps.Count > 0)
+        if (_testMaps.Count > 0 || _testMiddleGrid != null)
         {
             shell.WriteLine("Test ships already exist. Run 'zlevel test cleanup' first.");
             return;
@@ -83,41 +84,48 @@ public sealed class ZLevelCommands : IConsoleCommand
 
         var mapSystem = entityManager.System<SharedMapSystem>();
         var mapLoader = entityManager.System<MapLoaderSystem>();
+        var gameTicker = entityManager.System<GameTicker>();
 
         var dartPath = new ResPath("/Maps/Shuttles/dart.yml");
 
         try
         {
-            EntityUid LoadDart()
+            (EntityUid Grid, MapId MapId) LoadDartOnNewMap()
             {
-                mapSystem.CreateMap(out var mapId, runMapInit: false);
+                mapSystem.CreateMap(out var mapId);
                 _testMaps.Add(mapId);
 
-                Entity<MapGridComponent>? grid = null;
-
-                var options = new DeserializationOptions
-                {
-                    StoreYamlUids = true
-                };
-
-                if (!mapLoader.TryLoadGrid(mapId, dartPath, out grid, options))
+                if (!mapLoader.TryLoadGrid(mapId, dartPath, out var grid) || grid == null)
                 {
                     throw new InvalidOperationException(
                         $"Failed to load Dart from {dartPath}.");
                 }
 
-                if (grid == null)
-                {
-                    throw new InvalidOperationException(
-                        "Dart loaded without returning a grid.");
-                }
-
-                return grid.Value.Owner;
+                return (grid.Value.Owner, mapId);
             }
 
-            var lower = LoadDart();
-            var middle = LoadDart();
-            var upper = LoadDart();
+            (EntityUid Grid, MapId MapId) LoadMiddleDart()
+            {
+                if (mapSystem.MapExists(gameTicker.DefaultMap))
+                {
+                    var roundMap = gameTicker.DefaultMap;
+                    if (!mapLoader.TryLoadGrid(roundMap, dartPath, out var grid, offset: new Vector2(2000f, 2000f)) ||
+                        grid == null)
+                    {
+                        throw new InvalidOperationException(
+                            $"Failed to load Middle Dart onto round map {roundMap}.");
+                    }
+
+                    _testMiddleGrid = grid.Value.Owner;
+                    return (grid.Value.Owner, roundMap);
+                }
+
+                return LoadDartOnNewMap();
+            }
+
+            var (lower, lowerMap) = LoadDartOnNewMap();
+            var (middle, middleMap) = LoadMiddleDart();
+            var (upper, upperMap) = LoadDartOnNewMap();
 
             if (!system.RegisterDeckGroup(lower, middle, upper))
             {
@@ -126,44 +134,67 @@ public sealed class ZLevelCommands : IConsoleCommand
             }
 
             shell.WriteLine("Successfully loaded three Shuttle Darts!");
-            shell.WriteLine($"Lower Dart: {lower}");
-            shell.WriteLine($"Middle Dart: {middle}");
-            shell.WriteLine($"Upper Dart: {upper}");
-            shell.WriteLine("Z-level group registered successfully.");
+            shell.WriteLine($"Z -1 Lower : Grid {lower} (Map {lowerMap})");
+            shell.WriteLine($"Z  0 Middle: Grid {middle} (Map {middleMap}, Master)");
+            shell.WriteLine($"Z +1 Upper : Grid {upper} (Map {upperMap})");
             shell.WriteLine("Run 'zlevel test cleanup' to remove the test ships.");
         }
         catch (Exception e)
         {
             shell.WriteLine($"Z-level test failed: {e.Message}");
-
-            foreach (var mapId in _testMaps)
-                mapSystem.QueueDeleteMap(mapId);
-
-            _testMaps.Clear();
+            CleanupTestInternal(entityManager, system);
         }
     }
 
     private void CleanupTest(
         IConsoleShell shell,
-        IEntityManager entityManager)
+        IEntityManager entityManager,
+        ZLevelSystem system)
     {
-        if (_testMaps.Count == 0)
+        if (_testMaps.Count == 0 && _testMiddleGrid == null)
         {
             shell.WriteLine("No Z-level test ships are loaded.");
             return;
         }
 
-        var mapSystem = entityManager.System<SharedMapSystem>();
-
-        var count = _testMaps.Count;
-
-        foreach (var mapId in _testMaps)
-            mapSystem.QueueDeleteMap(mapId);
-
-        _testMaps.Clear();
+        var (mapsRemoved, deletedMiddle) = CleanupTestInternal(entityManager, system);
 
         shell.WriteLine(
-            $"Queued cleanup of {count} Shuttle Dart test maps.");
+            $"Queued cleanup of {mapsRemoved} test map(s)" +
+            (deletedMiddle ? " and the round-map middle grid." : "."));
+    }
+
+    private (int MapsRemoved, bool DeletedMiddle) CleanupTestInternal(
+        IEntityManager entityManager,
+        ZLevelSystem system)
+    {
+        var mapSystem = entityManager.System<SharedMapSystem>();
+        var deletedMiddle = false;
+
+        if (_testMiddleGrid != null)
+        {
+            system.UnregisterDeckGroup(_testMiddleGrid.Value);
+            if (entityManager.EntityExists(_testMiddleGrid.Value))
+            {
+                entityManager.QueueDeleteEntity(_testMiddleGrid.Value);
+                deletedMiddle = true;
+            }
+
+            _testMiddleGrid = null;
+        }
+
+        var count = 0;
+        foreach (var mapId in _testMaps)
+        {
+            if (mapSystem.MapExists(mapId))
+            {
+                mapSystem.QueueDeleteMap(mapId);
+                count++;
+            }
+        }
+
+        _testMaps.Clear();
+        return (count, deletedMiddle);
     }
 
     private void LinkZLevels(

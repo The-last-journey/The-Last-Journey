@@ -1,4 +1,5 @@
 using Content.Server.Atmos.Components;
+using Content.Server.ZLevels;
 using Content.Shared.Atmos;
 using Content.Shared.Atmos.Components;
 using Content.Shared.Atmos.EntitySystems;
@@ -187,17 +188,26 @@ namespace Content.Server.Atmos.EntitySystems
             }
             else
             {
-                mapAtmosphere = true;
+                var floorBelowEv = new CheckZLevelFloorBelowEvent(idx);
+                RaiseLocalEvent(ent.Owner, ref floorBelowEv);
+                mapAtmosphere = !floorBelowEv.HasFloorBelow;
                 tile.ThermalConductivity = 0.5f;
                 tile.HeatCapacity = float.PositiveInfinity;
 
-                if (!tile.NoGridTile)
+                if (mapAtmosphere)
                 {
-                    tile.NoGridTile = true;
+                    if (!tile.NoGridTile)
+                    {
+                        tile.NoGridTile = true;
 
-                    // This tile just became a non-grid atmos tile.
-                    // It, or one of its neighbours, might now be completely disconnected from the grid.
-                    QueueTileTrim(ent.Comp1, tile);
+                        // This tile just became a non-grid atmos tile.
+                        // It, or one of its neighbours, might now be completely disconnected from the grid.
+                        QueueTileTrim(ent.Comp1, tile);
+                    }
+                }
+                else
+                {
+                    tile.NoGridTile = false;
                 }
             }
 

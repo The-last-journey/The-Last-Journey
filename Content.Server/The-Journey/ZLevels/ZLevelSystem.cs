@@ -1,15 +1,120 @@
 
+using System;
 using System.Linq;
+using System.Numerics;
 using Robust.Shared.Console;
 using Robust.Shared.GameObjects;
 using Robust.Shared.Map;
 using Robust.Shared.Map.Components;
+using Robust.Shared.Maths;
+using Robust.Shared.Physics.Components;
+using Robust.Shared.Physics.Systems;
 
 namespace Content.Server.ZLevels;
 
 public sealed class ZLevelSystem : EntitySystem
 {
+    [Dependency] private readonly SharedPhysicsSystem _physics = default!;
     [Dependency] private readonly SharedTransformSystem _transform = default!;
+
+    private const float PositionDriftThresholdSq = 0.25f; // 0.5 meters
+    private const double RotationDriftThresholdRad = 0.2;
+    private const float VelocityEpsilonSq = 0.0001f;
+    private const float AngularVelocityEpsilon = 0.0001f;
+
+    private bool _syncingDecks;
+
+    public override void Initialize()
+    {
+        base.Initialize();
+
+        SubscribeLocalEvent<ZLevelComponent, MoveEvent>(OnMasterDeckMove);
+    }
+
+    public override void Update(float frameTime)
+    {
+        base.Update(frameTime);
+
+        var query = AllEntityQuery<ZLevelComponent, MapGridComponent>();
+        while (query.MoveNext(out var uid, out var comp, out _))
+        {
+            if (!comp.Active || comp.ZLevel != 0 || comp.MasterMap != uid)
+                continue;
+
+            SyncDecksToMaster(uid, snap: false);
+        }
+    }
+
+    private void OnMasterDeckMove(EntityUid uid, ZLevelComponent component, ref MoveEvent args)
+    {
+        if (!component.Active ||
+            component.ZLevel != 0 ||
+            component.MasterMap != uid)
+            return;
+
+        SyncDecksToMaster(uid, snap: false);
+    }
+
+    /// <summary>
+    /// Syncs all active non-master decks in a Z-level group to the master grid's velocity,
+    /// snapping position and rotation only when requested or when drift exceeds a large threshold (e.g. teleport).
+    /// </summary>
+    public void SyncDecksToMaster(EntityUid masterGrid, bool snap = true)
+    {
+        if (_syncingDecks)
+            return;
+
+        if (!Exists(masterGrid) ||
+            !TryComp<ZLevelComponent>(masterGrid, out var masterComp) ||
+            !masterComp.Active ||
+            masterComp.ZLevel != 0 ||
+            masterComp.MasterMap != masterGrid)
+            return;
+
+        _syncingDecks = true;
+        try
+        {
+            var (masterPos, masterRot) = _transform.GetWorldPositionRotation(masterGrid);
+            TryComp<PhysicsComponent>(masterGrid, out var masterPhysics);
+
+            var query = AllEntityQuery<ZLevelComponent, MapGridComponent>();
+
+            while (query.MoveNext(out var uid, out var deck, out _))
+            {
+                if (uid == masterGrid ||
+                    !deck.Active ||
+                    deck.MasterMap != masterGrid ||
+                    deck.ZLevel == 0)
+                    continue;
+
+                if (masterPhysics != null && TryComp<PhysicsComponent>(uid, out var followerPhysics))
+                {
+                    if ((followerPhysics.LinearVelocity - masterPhysics.LinearVelocity).LengthSquared() > VelocityEpsilonSq)
+                        _physics.SetLinearVelocity(uid, masterPhysics.LinearVelocity, body: followerPhysics);
+
+                    if (MathF.Abs(followerPhysics.AngularVelocity - masterPhysics.AngularVelocity) > AngularVelocityEpsilon)
+                        _physics.SetAngularVelocity(uid, masterPhysics.AngularVelocity, body: followerPhysics);
+                }
+
+                if (snap)
+                {
+                    _transform.SetWorldPositionRotation(uid, masterPos, masterRot);
+                    continue;
+                }
+
+                var (followerPos, followerRot) = _transform.GetWorldPositionRotation(uid);
+                var posDriftSq = (followerPos - masterPos).LengthSquared();
+                var rotDrift = Math.Abs(Angle.ShortestDistance(followerRot, masterRot).Theta);
+
+                if (posDriftSq > PositionDriftThresholdSq || rotDrift > RotationDriftThresholdRad)
+                    _transform.SetWorldPositionRotation(uid, masterPos, masterRot);
+            }
+        }
+        finally
+        {
+            _syncingDecks = false;
+        }
+    }
 
     /// <summary>
     /// Registers a grid as a member of a Z-level group.
@@ -28,6 +133,9 @@ public sealed class ZLevelSystem : EntitySystem
         component.ZLevel = level;
         component.MasterMap = masterGrid;
         component.Active = true;
+
+        if (grid != masterGrid)
+            SyncDecksToMaster(masterGrid);
 
         return true;
     }
@@ -99,6 +207,8 @@ public sealed class ZLevelSystem : EntitySystem
         upperComponent.ZLevel = 1;
         upperComponent.MasterMap = middle;
         upperComponent.Active = true;
+
+        SyncDecksToMaster(middle);
 
         return true;
     }
